@@ -1,0 +1,21 @@
+# Audio files — research data, not included in repository
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.ogg
+
+# Generated transcripts
+transcripts/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+*.egg-info/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/

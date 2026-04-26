@@ -1,230 +1,189 @@
-# WhisperModels: Speaker Diarization and Transcription Pipeline
+# diarization-transcription
 
-A Python toolkit for speaker diarization and transcription using multiple Whisper models. This project compares different Whisper model variants and provides both Pyannote and Falcon-based speaker diarization approaches.
+A speaker-aware transcription pipeline for child speech research. Takes an audio recording, identifies who is speaking at each moment, transcribes each speaker's speech across multiple Whisper model variants, and outputs results in plain text and [ELAN](https://archive.mpi.nl/tla/elan) (`.eaf`) annotation format for linguistic analysis.
 
-## Overview
+Built and iterated on Stanford's SC Shell HPC cluster. A large part of the engineering work was infrastructure — job scheduling, model caching, and environment management on compute nodes — not just the model code. See `NOTES.md` for the full debugging and design history.
 
-This repository contains several different approaches for:
-- **Speaker Diarization**: Identifying who spoke when using Pyannote or Falcon
-- **Speech Transcription**: Converting speech to text using various Whisper models
-- **Model Comparison**: Comparing different Whisper variants (OpenAI, Rishabh, Kid-Whisper)
-- **Output Formats**: Generating both TXT and ELAN (.eaf) annotation files
+---
 
-## Project Structure
+## Audio data
 
+The audio files used in development are **private research data** and are not included in this repository. All audio formats are excluded via `.gitignore`. Provide your own audio file and set `audio_path` at the top of whichever script you run.
+
+---
+
+## Architecture
+
+### Why transcription-first?
+
+The initial approach was diarization-first: run the diarization model, get speaker segments, slice the audio, transcribe each slice. This failed because diarization produces many short segments (often under 0.5s) that Whisper cannot transcribe reliably — every segment came back empty.
+
+The correct approach is **transcription-first**:
+1. Run Whisper on the full audio with `return_timestamps=True` → natural transcript segments
+2. Run the diarization model on the same audio → per-speaker segments
+3. Align via overlap scoring — assign each transcript segment to whichever speaker segment it overlaps most
+
+This preserves Whisper's natural boundaries and avoids the short-segment problem entirely.
+
+### Diarization backends
+
+| Backend | Script | Requirements |
+|---------|--------|--------------|
+| [Picovoice Falcon](https://picovoice.ai/platform/falcon/) | `diarize_whisper_models_1.py` | `requirements_falcon.txt` + Picovoice account |
+| [Pyannote](https://github.com/pyannote/pyannote-audio) | `diarize_whisper_models_pyannote.py` | `requirements_hf.txt` + HuggingFace account |
+
+**Privacy:** Pyannote runs fully locally. Falcon requires an API key and is not fully open-source — if strict data privacy is required, use Pyannote.
+
+### Whisper model variants
+
+Each diarization script runs all three models and writes separate output files per model for direct comparison:
+
+| Key | Model | Notes |
+|-----|-------|-------|
+| `openai` | `openai/whisper-medium.en` | General-purpose baseline |
+| `rishabh` | `rishabhjain16/whisper_medium_en_to_myst_pf` | Fine-tuned on MYST child speech corpus |
+| `kid` | `aadel4/kid-whisper-medium-en-myst` | Fine-tuned on MYST child speech corpus |
+
+All three share the base processor from `openai/whisper-medium.en`. The fine-tuned models do not ship with tokenizer files, so their tokenizer cannot be loaded directly — the base tokenizer must be loaded once and passed to all pipelines.
+
+### Baseline
+
+`compare_whisper_models.py` runs all three Whisper variants on the full audio without speaker attribution. This was the original approach before diarization was added, and is useful for quick transcription quality comparisons.
+
+---
+
+## Setup
+
+### Falcon backend
+
+> Requires a [Picovoice account](https://console.picovoice.ai/) to obtain a Falcon access key. The free tier is sufficient for testing.
+
+```bash
+pip install -r requirements_falcon.txt
 ```
-WhisperModels/
-├── Core Scripts
-│   ├── diarize_whisper_models.py          # Main Pyannote-based diarization
-│   ├── diarize_whisper_models_falcon.py   # Falcon-based diarization (robust)
-│   ├── diarize_whisper_models_simple.py   # Simplified Falcon version
-│   ├── diarize_whisper_models_1.py        # Basic Falcon implementation
-│   ├── compare_whisper_models.py           # Simple transcription comparison
-├── Configuration
-│   ├── requirements_hf.txt                 # HuggingFace + Pyannote dependencies
-│   ├── requirements_falcon.txt            # Falcon-specific dependencies
-├── Documentation
-│   ├── FALCON_README.md                   # Falcon-specific documentation
-├── Audio Files
-│   └── audio for transcription test.mp3   # Sample audio file
-└── Outputs
-    └── transcripts/                       # Generated transcriptions
-        ├── *.txt                          # Text transcripts
-        └── *.eaf                          # ELAN annotation files
+
+> **Note:** only `pvfalcon==1.0.4` is available on PyPI — versions `>=2.0.0` do not exist and will fail to install. `requirements_falcon.txt` is already pinned correctly.
+
+Set your key in `diarize_whisper_models_1.py`:
+```python
+FALCON_ACCESS_KEY = "your_key_here"
 ```
 
-## Quick Start
+### Pyannote backend
 
-### Installation
+> Requires a [HuggingFace account](https://huggingface.co/settings/tokens) and manual acceptance of the [model license](https://huggingface.co/pyannote/speaker-diarization-3.1) before the model can be downloaded.
 
-Choose the approach that fits your needs:
-
-**For Pyannote-based diarization:**
 ```bash
 pip install -r requirements_hf.txt
 ```
 
-**For Falcon-based diarization:**
-```bash
-pip install -r requirements_falcon.txt
+Set your token in `diarize_whisper_models_pyannote.py`:
+```python
+HF_TOKEN = "your_token_here"
 ```
 
+---
 
-### Configuration
+## Usage
 
-**For Pyannote approach:**
-- Get HuggingFace token from [hf.co/settings/tokens](https://huggingface.co/settings/tokens)
-- Update `HF_TOKEN` in the script
+Set `audio_path` at the top of the script, then:
 
-**For Falcon approach:**
-- Get Falcon access key from [console.picovoice.ai](https://console.picovoice.ai/)
-- Update `FALCON_ACCESS_KEY` in the script
-
-### Basic Usage
-
-**Simple transcription comparison:**
 ```bash
+# Baseline: transcription only, no diarization
 python compare_whisper_models.py
+
+# Full pipeline with Falcon diarization (recommended)
+python diarize_whisper_models_1.py
+
+# Full pipeline with Pyannote diarization
+python diarize_whisper_models_pyannote.py
 ```
 
-**Full diarization with Pyannote:**
-```bash
-python diarize_whisper_models.py
+Output is written to `transcripts/` — one `.txt` and one `.eaf` per model per run:
+
+```
+transcripts/
+├── openai_<timestamp>.txt
+├── openai_<timestamp>.eaf
+├── rishabh_<timestamp>.txt
+├── rishabh_<timestamp>.eaf
+├── kid_<timestamp>.txt
+└── kid_<timestamp>.eaf
 ```
 
-**Full diarization with Falcon:**
-```bash
-python diarize_whisper_models_falcon.py
-```
+Each `.txt` line: `[start-end] SPEAKER_X: transcribed text`
 
-## Available Scripts
+Each `.eaf` is a valid ELAN annotation document with the audio linked and all segments on a single `transcription` tier.
 
-### Core Scripts
+---
 
-| Script | Purpose | Diarization | Features |
-|--------|---------|-------------|----------|
-| `compare_whisper_models.py` | Simple transcription | None | Basic Whisper comparison |
-| `diarize_whisper_models.py` | Full pipeline | Pyannote | Robust error handling |
-| `diarize_whisper_models_falcon.py` | Full pipeline | Falcon | Production-ready |
-| `diarize_whisper_models_simple.py` | Minimal pipeline | Falcon | Simplified version |
-| `diarize_whisper_models_1.py` | Basic pipeline | Falcon | Clean implementation |
+## HPC deployment (Stanford SC Shell)
 
+**Compute nodes have no internet access.** Models must be pre-downloaded to the shared filesystem cache from a login node before any job is submitted — jobs that try to download during execution will time out.
 
-## Supported Models
-
-The project tests three Whisper model variants:
-
-1. **OpenAI Whisper Medium** (`openai/whisper-medium.en`)
-   - Original OpenAI model
-   - General-purpose transcription
-
-2. **Rishabh Whisper** (`rishabhjain16/whisper_medium_en_to_myst_pf`)
-   - Fine-tuned for specific domain
-   - May perform better on specialized content
-
-3. **Kid Whisper** (`aadel4/kid-whisper-medium-en-myst`)
-   - Fine-tuned for children's speech
-   - Optimized for higher-pitched voices
-
-
-## Stanford SC Shell Server Deployment
-
-For running on Stanford's SC Shell server, use these commands:
+### 1. Set the cache directory
 
 ```bash
-cd /juice6/scr6/nlp/child-child-comm/logs
-conda activate whisperenv
 export HF_HOME=/juice6/scr6/nlp/child-child-comm/logs/hf_cache/
-srun --account=nlp --partition=jag-standard --gres=gpu:1 --mem=32G --cpus-per-task=4 --pty bash -c "source $PWD/miniconda3/etc/profile.d/conda.sh && conda activate whisperenv && python diarize_whisper_models_falcon_new.py"
 ```
 
-**Setup Steps:**
-1. Create conda environment: `conda create -n whisperenv python=3.9`
-2. Activate environment: `conda activate whisperenv`
-3. Install dependencies: `pip install -r requirements_falcon.txt`
-4. Pre-download models to avoid timeout issues
-5. Upload your audio files to the server
-6. Update file paths in the scripts
+If this is not set, HuggingFace defaults to `~/.cache/huggingface` on the local home filesystem, causing cache misses inside jobs. Add it to `~/.bashrc` or set it explicitly in every session and in the SLURM script.
 
-**Server Considerations:**
-- Use absolute paths for audio files
-- Ensure sufficient disk space for model downloads (~2-8GB)
-- Monitor GPU memory usage for large audio files
-- Consider chunking very long audio files (>30 minutes)
+### 2. Pre-download all models (run once from a login node)
 
-## Diarization Approaches
-
-### Pyannote Approach
-- **Pros**: Free, open-source, good accuracy
-- **Cons**: Requires HuggingFace token, slower processing
-- **Best for**: Research, academic use, cost-sensitive projects
-
-### Falcon Approach
-- **Pros**: Fast, high accuracy, commercial-grade
-- **Cons**: Requires API key, usage-based pricing
-- **Best for**: Production use, time-sensitive projects
-
-## Performance Tips
-
-### Model Selection
-- **General speech**: Use OpenAI Whisper Medium
-- **Children's speech**: Use Kid Whisper
-- **Specialized content**: Use Rishabh Whisper
-
-### Audio Optimization
-- **Sample rate**: 16kHz recommended
-- **Format**: WAV or MP3 supported
-- **Duration**: Chunk files >30 minutes for better processing
-
-### Resource Management
-- **Memory**: 16GB+ recommended for full pipeline
-- **GPU**: CUDA-compatible GPU for faster processing
-- **Storage**: 10GB+ free space for models and outputs
-
-## Troubleshooting
-
-### Common Issues
-
-**Import Errors:**
 ```bash
-# Missing dependencies
-pip install -r requirements_falcon.txt
-
-# CUDA issues
-pip install torch --index-url https://download.pytorch.org/whl/cu118
+python -c "
+from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+AutoModelForSpeechSeq2Seq.from_pretrained('openai/whisper-medium.en')
+AutoModelForSpeechSeq2Seq.from_pretrained('rishabhjain16/whisper_medium_en_to_myst_pf')
+AutoModelForSpeechSeq2Seq.from_pretrained('aadel4/kid-whisper-medium-en-myst')
+AutoProcessor.from_pretrained('openai/whisper-medium.en')
+"
 ```
 
-**Audio Loading Issues:**
-- Check file format (MP3, WAV supported)
-- Verify file permissions
-- Ensure sufficient disk space
+Models total roughly 2–4 GB. If a download is interrupted mid-way, the cache entry may be corrupt — delete it and re-download rather than debugging unexpected failures.
 
-**Model Download Issues:**
-- Check internet connection
-- Verify HuggingFace token (Pyannote)
-- Verify Falcon access key (Falcon)
+### 3. Submit
 
-**Memory Issues:**
-- Reduce batch size
-- Use CPU-only processing
-- Process shorter audio segments
+```bash
+sbatch run_transcription.slurm
+```
 
-## Example Workflows
+For interactive debugging:
 
-### Research Workflow
-1. Run small-scale tests with real audio
-2. Deploy to server for full processing
-3. Compare outputs across different models
+```bash
+srun --account=nlp --partition=jag-standard --gres=gpu:1 --mem=32G --cpus-per-task=4 --pty bash -c \
+  "source $PWD/miniconda3/etc/profile.d/conda.sh && conda activate whisperenv && python diarize_whisper_models_1.py"
+```
 
-### Production Workflow
-1. Use Falcon-based scripts for speed
-2. Pre-download models to avoid delays
-3. Implement error handling and retry logic
-4. Monitor API usage and costs
+The conda environment must be activated *inside* the `srun` command — activating it on the login node before submitting does not carry through to the compute node.
 
-## Contributing
+---
 
-1. Fork the repository
-2. Create a feature branch
-3. Submit a pull request with clear description
+## Gotchas
+
+- **pvfalcon version:** Only `1.0.4` exists on PyPI. Already pinned in `requirements_falcon.txt`.
+- **Tokenizer sharing:** Fine-tuned Whisper models don't ship with tokenizer files. Always load `AutoProcessor` from `openai/whisper-medium.en` and pass its tokenizer and feature extractor to all model pipelines.
+- **Pyannote audio padding:** Pyannote requires audio length to be divisible by 160,000 samples (10s at 16 kHz). The Pyannote script handles this automatically.
+- **HF_HOME inside jobs:** Must be explicitly set in the SLURM script or `srun` command — it is not inherited from the submitting shell.
+- **Short diarization segments:** If using a diarization-first approach, segments under ~1 second produce empty Whisper output. The transcription-first architecture used here avoids this.
+
+---
+
+## Dependencies
+
+- `transformers` — Whisper model loading and inference
+- `pvfalcon` — Picovoice Falcon speaker diarization
+- `pyannote.audio` — open-source speaker diarization (Pyannote backend only)
+- `librosa` — audio loading and resampling
+- `torch` — model inference backend
+- `numpy`, `soundfile` — audio processing
+
+---
 
 ## License
 
-This project is open source. Please check individual model licenses:
-- OpenAI Whisper: MIT License
-- Pyannote: MIT License
-- Falcon: Commercial License (check Picovoice terms)
-
-## Resources
-
-- [HuggingFace Transformers](https://huggingface.co/docs/transformers/)
-- [Pyannote Audio](https://github.com/pyannote/pyannote-audio)
-- [Picovoice Falcon](https://picovoice.ai/docs/)
-- [ELAN Annotation Format](https://archive.mpi.nl/tla/elan)
-
-## Support
-
-For issues and questions:
-1. Check the troubleshooting section
-2. Open an issue with detailed error logs
-3. Include your system configuration and audio file details
+Scripts are open source. Model licenses apply separately:
+- OpenAI Whisper: MIT
+- Pyannote: MIT
+- Picovoice Falcon: commercial (see [Picovoice terms](https://picovoice.ai/))
