@@ -7,7 +7,6 @@ import numpy as np
 import xml.etree.ElementTree as ET
 from datetime import datetime
 import os
-import soundfile as sf
 
 audio_path = "audio for transcription test.mp3"
 output_dir = "transcripts"
